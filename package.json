@@ -1,0 +1,27 @@
+{
+  "name": "unimeet-ai",
+  "version": "1.0.0",
+  "description": "AI-powered meeting management application with OpenAI GPT-4o integration",
+  "scripts": {
+    "install:all": "npm install && cd backend && npm install && cd ../frontend && npm install",
+    "dev": "concurrently \"npm run dev:backend\" \"npm run dev:frontend\"",
+    "dev:backend": "cd backend && npm run dev",
+    "dev:frontend": "cd frontend && npm run dev",
+    "build": "cd frontend && npm run build",
+    "start": "cd backend && npm start"
+  },
+  "keywords": [
+    "meeting",
+    "ai",
+    "openai",
+    "gpt-4o",
+    "minutes",
+    "collaboration"
+  ],
+  "author": "",
+  "license": "MIT",
+  "devDependencies": {
+    "@types/dom-mediacapture-record": "^1.0.22",
+    "concurrently": "^8.2.2"
+  }
+}

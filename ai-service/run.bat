@@ -1,0 +1,3 @@
+@echo off
+echo Starting UniMeet AI Service...
+python main.py
