@@ -4,6 +4,7 @@ import { useAuth } from "../context/AuthContext";
 import socketService from "../services/socketService";
 import { meetingService } from "../services/meetingService";
 import api from "../services/api";
+import { useSpeechRecognition } from "../hooks/useSpeechRecognition";
 import {
   Video,
   Mic,
@@ -19,12 +20,25 @@ import {
   Smile,
   Settings,
   MoreVertical,
+  MicOff,
 } from "lucide-react";
 
 const LiveMeeting = () => {
   const { id } = useParams();
   const navigate = useNavigate();
   const { user } = useAuth();
+
+  // Speech Recognition
+  const {
+    isListening,
+    transcript,
+    interimTranscript,
+    isSupported: isSpeechSupported,
+    startListening,
+    stopListening,
+    resetTranscript,
+  } = useSpeechRecognition();
+
   const [meeting, setMeeting] = useState(null);
   const [messages, setMessages] = useState([]);
   const [newMessage, setNewMessage] = useState("");
@@ -33,9 +47,11 @@ const LiveMeeting = () => {
   const [activeTab, setActiveTab] = useState("chat");
   const [isRecording, setIsRecording] = useState(false);
   const [recordingTime, setRecordingTime] = useState(0);
+  const [meetingDuration, setMeetingDuration] = useState(0); // Timer for meeting duration
   const [isCameraOn, setIsCameraOn] = useState(true);
   const [isMicOn, setIsMicOn] = useState(true);
   const [isScreenSharing, setIsScreenSharing] = useState(false);
+  const [remoteScreenShare, setRemoteScreenShare] = useState(null); // Store who is sharing screen
   const [showParticipants, setShowParticipants] = useState(false);
   const [handRaised, setHandRaised] = useState(false);
   const [showReactions, setShowReactions] = useState(false);
@@ -70,8 +86,34 @@ const LiveMeeting = () => {
       socketService.leaveMeeting(id, user._id);
       socketService.disconnect();
       stopMedia();
+      stopListening(); // Stop speech recognition when leaving
     };
   }, [id]);
+
+  // Auto-update notes with speech transcript
+  useEffect(() => {
+    if (transcript) {
+      updateNotes(notes + transcript);
+      resetTranscript();
+    }
+  }, [transcript]);
+
+  // Meeting duration timer
+  useEffect(() => {
+    const timer = setInterval(() => {
+      setMeetingDuration((prev) => prev + 1);
+    }, 1000);
+
+    return () => clearInterval(timer);
+  }, []);
+
+  // Format duration as HH:MM:SS
+  const formatDuration = (seconds) => {
+    const hrs = Math.floor(seconds / 3600);
+    const mins = Math.floor((seconds % 3600) / 60);
+    const secs = seconds % 60;
+    return `${hrs.toString().padStart(2, "0")}:${mins.toString().padStart(2, "0")}:${secs.toString().padStart(2, "0")}`;
+  };
 
   const initializeMedia = async () => {
     try {
@@ -257,6 +299,9 @@ const LiveMeeting = () => {
       }
       setIsScreenSharing(true);
 
+      // Broadcast to other participants
+      socketService.startScreenShare(id, user._id, user.name);
+
       // Handle when user stops sharing from browser controls
       screenStream.getVideoTracks()[0].onended = () => {
         stopScreenShare();
@@ -276,6 +321,9 @@ const LiveMeeting = () => {
       screenVideoRef.current.srcObject = null;
     }
     setIsScreenSharing(false);
+
+    // Notify other participants
+    socketService.stopScreenShare(id, user._id);
   };
 
   const fetchMeeting = async () => {
@@ -305,6 +353,19 @@ const LiveMeeting = () => {
     // Listen for note updates
     socketService.on("note-update", ({ notes }) => {
       setNotes(notes);
+    });
+
+    // Listen for screen sharing events
+    socketService.on("screen-share-start", ({ userId, userName }) => {
+      if (userId !== user._id) {
+        setRemoteScreenShare({ userId, userName });
+      }
+    });
+
+    socketService.on("screen-share-stop", ({ userId }) => {
+      if (userId !== user._id) {
+        setRemoteScreenShare(null);
+      }
     });
 
     // Listen for participants
@@ -618,9 +679,14 @@ const LiveMeeting = () => {
             )}
           </div>
 
-          <span className="px-3 py-1 bg-red-600 text-white rounded-full text-sm">
-            ● Live
-          </span>
+          <div className="flex items-center gap-3">
+            <span className="px-3 py-1 bg-red-600 text-white rounded-full text-sm flex items-center gap-2">
+              ● Live
+            </span>
+            <span className="px-3 py-1 bg-gray-700 text-white rounded-full text-sm font-mono">
+              {formatDuration(meetingDuration)}
+            </span>
+          </div>
         </div>
       </div>
 
@@ -630,12 +696,29 @@ const LiveMeeting = () => {
           {/* Screen Share Area / Main Content */}
           <div className="flex-1 bg-gray-900 flex items-center justify-center relative">
             {isScreenSharing ? (
-              <video
-                ref={screenVideoRef}
-                autoPlay
-                playsInline
-                className="w-full h-full object-contain"
-              />
+              <>
+                <video
+                  ref={screenVideoRef}
+                  autoPlay
+                  playsInline
+                  className="w-full h-full object-contain"
+                />
+                <div className="absolute top-4 left-4 bg-blue-600 text-white px-4 py-2 rounded-lg shadow-lg">
+                  <span className="font-medium">You are presenting</span>
+                </div>
+              </>
+            ) : remoteScreenShare ? (
+              <div className="flex flex-col items-center justify-center gap-4">
+                <Monitor size={80} className="text-blue-500" />
+                <div className="text-center">
+                  <p className="text-white text-xl font-medium mb-2">
+                    {remoteScreenShare.userName} is sharing their screen
+                  </p>
+                  <p className="text-gray-400 text-sm">
+                    Screen content will appear here when WebRTC is connected
+                  </p>
+                </div>
+              </div>
             ) : (
               <div className="text-center">
                 <Monitor className="mx-auto mb-4 text-gray-600" size={80} />
@@ -930,13 +1013,53 @@ const LiveMeeting = () => {
                 </p>
               </div>
               <div className="flex-1">
-                <h3 className="font-semibold text-gray-900 mb-2">
-                  Key Discussion Points:
-                </h3>
+                <div className="flex items-center justify-between mb-2">
+                  <h3 className="font-semibold text-gray-900">
+                    Key Discussion Points:
+                  </h3>
+                  {isSpeechSupported && (
+                    <button
+                      onClick={isListening ? stopListening : startListening}
+                      className={`flex items-center gap-2 px-3 py-1.5 rounded-lg text-sm font-medium transition-colors ${
+                        isListening
+                          ? "bg-red-100 text-red-700 hover:bg-red-200"
+                          : "bg-blue-100 text-blue-700 hover:bg-blue-200"
+                      }`}
+                      title={
+                        isListening
+                          ? "Stop voice transcription"
+                          : "Start voice transcription"
+                      }
+                    >
+                      {isListening ? (
+                        <>
+                          <MicOff size={16} />
+                          <span className="animate-pulse">●</span>
+                          Stop Listening
+                        </>
+                      ) : (
+                        <>
+                          <Mic size={16} />
+                          Start Listening
+                        </>
+                      )}
+                    </button>
+                  )}
+                </div>
+                {isListening && interimTranscript && (
+                  <div className="mb-2 p-2 bg-blue-50 border border-blue-200 rounded text-sm text-blue-700 italic">
+                    Listening: "{interimTranscript}"
+                  </div>
+                )}
                 <textarea
-                  value={notes}
+                  value={
+                    notes +
+                    (isListening && interimTranscript
+                      ? "\n" + interimTranscript
+                      : "")
+                  }
                   onChange={(e) => updateNotes(e.target.value)}
-                  placeholder="Start taking collaborative notes..."
+                  placeholder="Start taking collaborative notes... Or click 'Start Listening' to use voice transcription!"
                   className="w-full h-full resize-none border border-gray-300 rounded-lg p-3 focus:outline-none focus:ring-2 focus:ring-primary-500"
                 />
               </div>
